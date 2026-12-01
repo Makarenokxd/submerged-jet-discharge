@@ -1,21 +1,3 @@
-########################################
-# jetProcessing.py - вся обработка лабораторной «Расход затопленной струи»
-#
-#     python3 jetProcessing.py                  данные из ../data, графики в ../plots
-#     python3 jetProcessing.py ПАПКА_С_ДАННЫМИ   например, пример данных из стартового набора
-#
-# Что ждёт в папке с данными:
-#   calibration/00 Pa.txt, calibration/45 Pa.txt ...  калибровка давления (имя = давление по манометру)
-#   calibration/steps.txt                             калибровка шага: строки «шагов миллиметров»
-#   00 mm.txt ... 70 mm.txt                           профили сечений
-#   70 mm L.txt + 70 mm R.txt                         то же сечение двумя проходами (если не влезло)
-#
-# Что делает (пункты методички):
-#   п1.4  k [Па/отсчёт] и метры на шаг, графики pressure-calibration.png, distance-calibration.png
-#   п1.5  скорость по Бернулли, центрирование, velocity.png
-#   п1.6  расход по каждой половинке, velocity-outgo.png, outgo-distance.png, results.txt
-########################################
-
 import glob
 import os
 import re
@@ -24,45 +6,23 @@ import sys
 import numpy as np
 import matplotlib.pyplot as plt
 
-# ---------- настройки ----------
-RHO = 1.2              # плотность воздуха, кг/м3
-BAD_ADC = 500000       # отсчёты больше этого - сбой АЦП, выкидываем
-EDGE_N = 5             # сколько крайних точек считаем «краем» профиля
-MIN_THRESHOLD = 3.0    # меньше 3 Па датчик от шума не отличает
-DEFAULT_STEPS = [(500, 18.0)]   # калибровка шага из методички, если своей нет
+RHO = 1.2                      # плотность воздуха, кг/м3
+BAD_ADC = 500000               # отсчёт больше этого — сбой АЦП
+EDGE_N = 5                     # сколько крайних точек считать краем профиля
+MIN_THRESHOLD = 3.0            # ниже этого давления — шум, Па
+DEFAULT_STEPS = [(500, 18.0)]  # шаг из методички, если нет steps.txt
 
-# Ручные поправки центра, мм: {расстояние: поправка}. Пусто = только автоматика.
-# Пример: {30: 0.5} сдвинет центр профиля 30 мм ещё на 0,5 мм.
-MANUAL_SHIFT_MM = {}
+MANUAL_SHIFT_MM = {}  # ручные поправки центра, мм: {расстояние: поправка}
 
-
-# =====================================================================
-#   Чтение файлов
-# =====================================================================
 
 def loadProfile(filename):
-    """Два столбца «шаг, отсчёт». Строки с # np.loadtxt пропускает сам. Сбойные отсчёты выкидываем."""
     data = np.loadtxt(filename, ndmin=2)
     steps, adc = data[:, 0], data[:, 1]
     good = adc < BAD_ADC
     return steps[good], adc[good], int(np.sum(~good))
 
 
-# =====================================================================
-#   Края профиля: чистые или обрезанные
-# =====================================================================
-
 def edgeStatus(adc):
-    """
-    Край «чистый», если трубка там стояла вне струи. Проверяем два признака
-    на 5 крайних точках, оба в долях высоты профиля (высота = максимум минус минимум):
-      1) уровень: медиана края выше самого низкого уровня профиля меньше чем на 1/10 высоты;
-      2) ровность: от первой до пятой точки края отсчёт меняется меньше чем на 1/20 высоты.
-    У обрезанного края не выполняется хотя бы одно: он или ещё высоко, или ещё спускается.
-    Числа подобраны по примеру данных: у чистых краёв уровень до 0,055 и наклон до 0,007,
-    у обрезанных уровень от 0,14 и наклон от 0,2. Правый край из-за медленного датчика
-    бывает выше левого на 10-25 Па, но он ровный, поэтому остаётся «чистым».
-    """
     n = min(EDGE_N, len(adc) // 4)
     left, right = np.median(adc[:n]), np.median(adc[-n:])
     smooth = np.convolve(adc, np.ones(3) / 3, mode="valid")
@@ -70,17 +30,13 @@ def edgeStatus(adc):
     height = high - low
 
     def clean(edge, level):
-        trend = np.polyfit(np.arange(n), edge, 1)[0] * (n - 1)   # изменение от 1-й до n-й точки
+        trend = np.polyfit(np.arange(n), edge, 1)[0] * (n - 1)
         return (level - low) < 0.10 * height and abs(trend) < 0.05 * height
 
     leftClean = clean(adc[:n], left)
     rightClean = clean(adc[-n:], right)
     return leftClean, rightClean, left, right, n
 
-
-# =====================================================================
-#   п1.4  Калибровки
-# =====================================================================
 
 def pressureCalibration(dataPath, plotsPath):
     files = glob.glob(os.path.join(dataPath, "calibration", "*Pa.txt"))
@@ -97,7 +53,6 @@ def pressureCalibration(dataPath, plotsPath):
     if len(pressures) < 2:
         sys.exit("Нужно хотя бы два файла калибровки давления в calibration/ (например, 00 Pa.txt и 45 Pa.txt)")
 
-    # прямая P = k*N + b: первым аргументом то, ИЗ чего пересчитываем (отсчёты), вторым - ВО что (паскали)
     k, b = np.polyfit(means, pressures, 1)
 
     plt.figure(figsize=(7, 5))
@@ -131,10 +86,7 @@ def distanceCalibration(dataPath, plotsPath):
         source = "значение из методички (своего steps.txt нет!)"
     n, mm = pairs[:, 0], pairs[:, 1]
 
-    # прямая через ноль L = a*N: 0 шагов - это 0 мм.
-    # Метод наименьших квадратов для такой прямой даёт a = сумма(N*L) / сумма(N*N);
-    # для одной пары это просто L / N.
-    a = np.sum(n * mm) / np.sum(n * n)            # мм на шаг
+    a = np.sum(n * mm) / np.sum(n * n)
     metersPerStep = a / 1000
 
     plt.figure(figsize=(7, 5))
@@ -153,19 +105,14 @@ def distanceCalibration(dataPath, plotsPath):
     return metersPerStep
 
 
-# =====================================================================
-#   п1.5  Скорость
-# =====================================================================
-
 def calculateVelocity(filename, k, metersPerStep):
-    """Файл профиля -> координаты x (м), скорости u (м/с) и сведения о профиле."""
     steps, adc, bad = loadProfile(filename)
     leftClean, rightClean, left, right, n = edgeStatus(adc)
     idx = np.arange(len(adc))
 
-    # ноль давления ЭТОГО профиля
     if leftClean and rightClean:
-        # прямая через середины краёв: точка n/2 со значением left, точка len-n/2 со значением right
+        # ноль: прямая через середины краёв — точку n/2 со значением left
+        # и точку len(adc) - n/2 со значением right
         zero = np.interp(idx, [n / 2, len(adc) - n / 2], [left, right])
         zeroInfo = "прямая между краями"
         edgeDev = np.r_[adc[:n] - left, adc[-n:] - right]
@@ -182,14 +129,12 @@ def calculateVelocity(filename, k, metersPerStep):
         zeroInfo = "ОБА КРАЯ ОБРЕЗАНЫ, ноль ненадёжен"
         edgeDev = np.array([0.0])
 
-    p = k * (adc - zero)                                     # давление, Па
+    p = k * (adc - zero)
 
-    # порог: три «шума края», но не меньше 3 Па; всё ниже считаем нулём,
-    # иначе корень из отрицательного даст nan
     threshold = max(MIN_THRESHOLD, 3 * k * np.std(edgeDev))
     p[p < threshold] = 0
 
-    u = np.sqrt(2 * p / RHO)                                 # Бернулли: p = rho*u^2/2
+    u = np.sqrt(2 * p / RHO)
     x = steps * metersPerStep
     info = {"left": leftClean, "right": rightClean, "zero": zeroInfo,
             "threshold": threshold, "bad": bad, "points": len(adc)}
@@ -197,39 +142,23 @@ def calculateVelocity(filename, k, metersPerStep):
 
 
 def findCenter(x, u, info):
-    """
-    Центр по полувысоте: середина между первой и последней точкой, где скорость
-    выше половины максимума. Скорость сначала сглаживаем по 3 точкам, чтобы одиночный
-    выброс не сбил поиск. Для целого профиля считаем ещё «центр масс» sum(x*u)/sum(u).
-    """
     smooth = np.convolve(u, np.ones(3) / 3, mode="same")
     above = np.where(smooth > smooth.max() / 2)[0]
     first, last = above[0], above[-1]
-    halfOk = first > 0 and last < len(u) - 1     # с обеих сторон дошли ниже полувысоты
+    halfOk = first > 0 and last < len(u) - 1
     xHalf = (x[first] + x[last]) / 2
     xMass = np.sum(x * u) / np.sum(u) if (info["left"] and info["right"]) else None
 
     if halfOk:
         return xHalf, xMass, "по полувысоте"
-    # не дошли за центр до полувысоты: берём максимум сглаженного профиля, это хуже
     return x[np.argmax(smooth)], xMass, "ПО МАКСИМУМУ (за центр прошли мало)"
 
 
-# =====================================================================
-#   п1.6  Расход
-# =====================================================================
-
 def trapezoid(f, x):
-    """Площадь под графиком методом трапеций: сумма (f_i + f_i+1)/2 * (x_i+1 - x_i)."""
     return np.sum((f[1:] + f[:-1]) / 2 * np.diff(x))
 
 
 def halfOutgoes(x, u, xCenter):
-    """
-    Расход по левой и правой половинке отдельно.
-    Подынтегральная функция rho * 2*pi * r * u, где r = |x - xCenter| - расстояние до оси.
-    Каждая половинка - это интеграл от оси до края, то есть своя оценка всего расхода.
-    """
     r = np.abs(x - xCenter)
     f = RHO * 2 * np.pi * r * u
     leftPart = x <= xCenter
@@ -238,10 +167,6 @@ def halfOutgoes(x, u, xCenter):
     qRight = trapezoid(f[rightPart], x[rightPart])
     return qLeft, qRight
 
-
-# =====================================================================
-#   Оформление графиков
-# =====================================================================
 
 def decorate():
     plt.grid(which="major")
@@ -252,7 +177,6 @@ def decorate():
 
 
 def findSections(dataPath):
-    """Ищем файлы «NN mm.txt» и пары «NN mm L.txt» + «NN mm R.txt». Возвращаем {расстояние: [файлы]}."""
     sections = {}
     for f in glob.glob(os.path.join(dataPath, "*mm*.txt")):
         m = re.match(r"^(\d+)\s*mm(\s*[LR])?\.txt$", os.path.basename(f))
@@ -260,10 +184,6 @@ def findSections(dataPath):
             sections.setdefault(int(m.group(1)), []).append(f)
     return dict(sorted(sections.items()))
 
-
-# =====================================================================
-#   Главная часть
-# =====================================================================
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
@@ -279,7 +199,7 @@ def main():
 
     colors = plt.cm.viridis(np.linspace(0, 0.9, len(sections)))
     results = []
-    curves = []     # (расстояние, цвет, [(x мм, u)]) для двух графиков скоростей
+    curves = []
 
     print("\nСечения:")
     for (d, files), color in zip(sections.items(), colors):
@@ -290,7 +210,6 @@ def main():
             xCenter += MANUAL_SHIFT_MM.get(d, 0) / 1000
             qLeft, qRight = halfOutgoes(x, u, xCenter)
 
-            # берём только те половинки, у которых внешний край чистый
             used = []
             if info["left"]:
                 qList.append(qLeft)
@@ -320,7 +239,6 @@ def main():
         for note in notes:
             print("         " + note)
 
-    # ---------- velocity.png и velocity-outgo.png ----------
     for withOutgo in (False, True):
         plt.figure(figsize=(9, 6))
         for d, color, pieces, q in curves:
@@ -338,7 +256,6 @@ def main():
         plt.savefig(os.path.join(plotsPath, name), dpi=200)
         plt.close()
 
-    # ---------- outgo-distance.png ----------
     res = np.array([(d, q, s) for d, q, s, nq, um in results if not np.isnan(q)])
     dist, qg, sg = res[:, 0], res[:, 1] * 1000, res[:, 2] * 1000
     plt.figure(figsize=(7, 5))
@@ -355,7 +272,6 @@ def main():
     plt.savefig(os.path.join(plotsPath, "outgo-distance.png"), dpi=200)
     plt.close()
 
-    # ---------- results.txt ----------
     with open(os.path.join(plotsPath, "results.txt"), "w") as f:
         f.write("k = %.5f Па/отсчёт, 1 шаг = %.3e м\n" % (k, metersPerStep))
         f.write("Оценка у сопла rho*V*pi*d^2/4 при V = Umax(0 мм), d = 15 мм: %.2f г/с\n"
