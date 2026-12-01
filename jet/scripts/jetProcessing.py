@@ -12,6 +12,11 @@ EDGE_N = 5                     # сколько крайних точек счи
 MIN_THRESHOLD = 3.0            # ниже этого давления — шум, Па
 DEFAULT_STEPS = [(500, 18.0)]  # шаг из методички, если нет steps.txt
 
+PRESSURE_CALIBRATION = "profile"  # "profile" — по профилю 00 mm, "files" — по calibration/*Pa.txt
+P_NOZZLE = 530.0                  # давление у сопла в режиме 1, Па (таблица методички)
+R_CORE_MM = 6.5                   # радиус ядра у сопла для калибровки по профилю, мм
+J_TOLERANCE = 0.25                # J отличается от соседних сечений больше — сечение сомнительное
+
 MANUAL_SHIFT_MM = {}  # ручные поправки центра, мм: {расстояние: поправка}
 
 
@@ -105,6 +110,36 @@ def distanceCalibration(dataPath, plotsPath):
     return metersPerStep
 
 
+def profileCalibration(dataPath, plotsPath, metersPerStep):
+    steps, adc, bad = loadProfile(os.path.join(dataPath, "00 mm.txt"))
+    leftClean, rightClean, left, right, n = edgeStatus(adc)
+    counts = adc - np.interp(np.arange(len(adc)), [n / 2, len(adc) - n / 2], [left, right])
+    x = steps * metersPerStep * 1000
+    smooth = np.convolve(counts, np.ones(3) / 3, mode="same")
+    above = np.where(smooth > smooth.max() / 2)[0]
+    r = np.abs(x - (x[above[0]] + x[above[-1]]) / 2)
+    core = r <= R_CORE_MM
+    # среднее по площади ядра: вес точки — её радиус
+    nCore = np.sum(counts[core] * r[core]) / np.sum(r[core])
+    k = P_NOZZLE / nCore
+
+    plt.figure(figsize=(7, 5))
+    fitX = np.linspace(0, nCore * 1.1, 100)
+    plt.plot([0, nCore], [0, P_NOZZLE], "o", label="Края профиля 00 мм и ядро у сопла")
+    plt.plot(fitX, k * fitX, label="P = %.4f·N [Па]" % k)
+    plt.xlabel("Отсчёты АЦП над нулём (ноль — края профиля)")
+    plt.ylabel("Давление, Па")
+    plt.title("Калибровка датчика давления по профилю 00 мм")
+    decorate()
+    plt.savefig(os.path.join(plotsPath, "pressure-calibration.png"), dpi=200)
+    plt.close()
+
+    print("Калибровка давления по профилю 00 мм (края чистые: %s):" % (leftClean and rightClean))
+    print("    ядро r <= %.1f мм: %.0f отсчётов над краями <-> %.0f Па" % (R_CORE_MM, nCore, P_NOZZLE))
+    print("    k = %.4f Па/отсчёт (то есть %.1f отсчёта на паскаль)" % (k, 1 / k))
+    return k
+
+
 def calculateVelocity(filename, k, metersPerStep):
     steps, adc, bad = loadProfile(filename)
     leftClean, rightClean, left, right, n = edgeStatus(adc)
@@ -168,6 +203,14 @@ def halfOutgoes(x, u, xCenter):
     return qLeft, qRight
 
 
+def halfMomentum(x, u, xCenter):
+    r = np.abs(x - xCenter)
+    f = RHO * 2 * np.pi * r * u ** 2
+    leftPart = x <= xCenter
+    rightPart = x >= xCenter
+    return trapezoid(f[leftPart], x[leftPart]), trapezoid(f[rightPart], x[rightPart])
+
+
 def decorate():
     plt.grid(which="major")
     plt.grid(which="minor", linestyle="--", alpha=0.4)
@@ -191,8 +234,11 @@ def main():
     plotsPath = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "..", "plots")
     os.makedirs(plotsPath, exist_ok=True)
 
-    k = pressureCalibration(dataPath, plotsPath)
     metersPerStep = distanceCalibration(dataPath, plotsPath)
+    if PRESSURE_CALIBRATION == "profile":
+        k = profileCalibration(dataPath, plotsPath, metersPerStep)
+    else:
+        k = pressureCalibration(dataPath, plotsPath)
     sections = findSections(dataPath)
     if not sections:
         sys.exit("В %s нет файлов вида «30 mm.txt»" % dataPath)
@@ -203,19 +249,22 @@ def main():
 
     print("\nСечения:")
     for (d, files), color in zip(sections.items(), colors):
-        pieces, qList, notes = [], [], []
+        pieces, qList, jList, notes = [], [], [], []
         for f in sorted(files):
             x, u, info = calculateVelocity(f, k, metersPerStep)
             xCenter, xMass, how = findCenter(x, u, info)
             xCenter += MANUAL_SHIFT_MM.get(d, 0) / 1000
             qLeft, qRight = halfOutgoes(x, u, xCenter)
+            jLeft, jRight = halfMomentum(x, u, xCenter)
 
             used = []
             if info["left"]:
                 qList.append(qLeft)
+                jList.append(jLeft)
                 used.append("левая %.2f" % (qLeft * 1000))
             if info["right"]:
                 qList.append(qRight)
+                jList.append(jRight)
                 used.append("правая %.2f" % (qRight * 1000))
 
             pieces.append(((x - xCenter) * 1000, u))
@@ -232,12 +281,23 @@ def main():
             spread = (max(qList) - min(qList)) / 2
         else:
             q, spread = np.nan, np.nan
-        results.append((d, q, spread, len(qList), umax))
+        j = np.mean(jList) if jList else np.nan
+        results.append((d, q, spread, len(qList), umax, j))
         curves.append((d, color, pieces, q))
-        print("  %2d мм: Q = %.2f г/с (половинок %d, разброс ±%.2f), Umax = %.1f м/с"
-              % (d, q * 1000, len(qList), spread * 1000, umax))
+        print("  %2d мм: Q = %.2f г/с (половинок %d, разброс ±%.2f), Umax = %.1f м/с, J = %.0f мН"
+              % (d, q * 1000, len(qList), spread * 1000, umax, j * 1000))
         for note in notes:
             print("         " + note)
+
+    js = [r[5] for r in results]
+    flags = []
+    for i, (d, q, s, nq, um, j) in enumerate(results):
+        near = [js[t] for t in (i - 1, i + 1) if 0 <= t < len(js) and not np.isnan(js[t])]
+        why = ""
+        if near and abs(j / np.median(near) - 1) > J_TOLERANCE:
+            why = "J отличается от соседних на %+.0f %%" % (100 * (j / np.median(near) - 1))
+            print("  %2d мм: сомнительное сечение, %s" % (d, why))
+        flags.append(why)
 
     for withOutgo in (False, True):
         plt.figure(figsize=(9, 6))
@@ -256,14 +316,17 @@ def main():
         plt.savefig(os.path.join(plotsPath, name), dpi=200)
         plt.close()
 
-    res = np.array([(d, q, s) for d, q, s, nq, um in results if not np.isnan(q)])
-    dist, qg, sg = res[:, 0], res[:, 1] * 1000, res[:, 2] * 1000
+    res = np.array([(r[0], r[1] * 1000, r[2] * 1000, bool(w)) for r, w in zip(results, flags) if not np.isnan(r[1])])
+    good, doubtful = res[res[:, 3] == 0], res[res[:, 3] == 1]
     plt.figure(figsize=(7, 5))
-    plt.errorbar(dist, qg, yerr=sg, fmt="o", capsize=4,
+    plt.errorbar(good[:, 0], good[:, 1], yerr=good[:, 2], fmt="o", capsize=4,
                  label="Измерения (усы: разница половинок)")
-    if len(dist) >= 2:
-        a, b = np.polyfit(dist, qg, 1)
-        fitX = np.linspace(0, dist.max(), 100)
+    if len(doubtful):
+        plt.errorbar(doubtful[:, 0], doubtful[:, 1], yerr=doubtful[:, 2], fmt="o", mfc="none",
+                     color="tab:red", capsize=4, label="Сомнительные сечения (не в прямой)")
+    if len(good) >= 2:
+        a, b = np.polyfit(good[:, 0], good[:, 1], 1)
+        fitX = np.linspace(0, res[:, 0].max(), 100)
         plt.plot(fitX, a * fitX + b, "--", label="Q = %.3f·x %+.2f [г/с]" % (a, b))
     plt.xlabel("Расстояние от сопла, мм")
     plt.ylabel("Массовый расход, г/с")
@@ -272,13 +335,30 @@ def main():
     plt.savefig(os.path.join(plotsPath, "outgo-distance.png"), dpi=200)
     plt.close()
 
-    with open(os.path.join(plotsPath, "results.txt"), "w") as f:
-        f.write("k = %.5f Па/отсчёт, 1 шаг = %.3e м\n" % (k, metersPerStep))
+    dj = np.array([(r[0], r[5] * 1000, bool(w)) for r, w in zip(results, flags)])
+    plt.figure(figsize=(7, 5))
+    plt.plot(dj[dj[:, 2] == 0, 0], dj[dj[:, 2] == 0, 1], "o", label="Поток импульса J")
+    if (dj[:, 2] == 1).any():
+        plt.plot(dj[dj[:, 2] == 1, 0], dj[dj[:, 2] == 1, 1], "o", mfc="none", color="tab:red",
+                 label="Сомнительные сечения")
+    plt.axhline(dj[0, 1], linestyle="--", color="gray", label="J у сопла")
+    plt.xlabel("Расстояние от сопла, мм")
+    plt.ylabel("Поток импульса, мН")
+    plt.title("Поток импульса струи от расстояния до сопла")
+    decorate()
+    plt.savefig(os.path.join(plotsPath, "momentum-distance.png"), dpi=200)
+    plt.close()
+
+    source = ("по профилю 00 мм, %.0f Па у сопла" % P_NOZZLE if PRESSURE_CALIBRATION == "profile"
+              else "по файлам калибровки")
+    with open(os.path.join(plotsPath, "results.txt"), "w", encoding="utf-8") as f:
+        f.write("k = %.5f Па/отсчёт (%s), 1 шаг = %.3e м\n" % (k, source, metersPerStep))
         f.write("Оценка у сопла rho*V*pi*d^2/4 при V = Umax(0 мм), d = 15 мм: %.2f г/с\n"
                 % (RHO * results[0][4] * np.pi * 0.015 ** 2 / 4 * 1000))
-        f.write("расстояние_мм  Q_г/с  разброс_г/с  половинок  Umax_м/с\n")
-        for d, q, s, nq, um in results:
-            f.write("%12d  %5.2f  %11.2f  %9d  %8.1f\n" % (d, q * 1000, s * 1000, nq, um))
+        f.write("расстояние_мм  Q_г/с  разброс_г/с  половинок  Umax_м/с  J_мН  сомнения\n")
+        for (d, q, s, nq, um, j), why in zip(results, flags):
+            f.write("%12d  %5.2f  %11.2f  %9d  %8.1f  %4.0f  %s\n"
+                    % (d, q * 1000, s * 1000, nq, um, j * 1000, why or "-"))
     print("\nГрафики и results.txt сохранены в", os.path.abspath(plotsPath))
 
 
