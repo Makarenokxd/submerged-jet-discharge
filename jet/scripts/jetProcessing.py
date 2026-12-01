@@ -16,6 +16,7 @@ PRESSURE_CALIBRATION = "profile"  # "profile" — по профилю 00 mm, "fi
 P_NOZZLE = 530.0                  # давление у сопла в режиме 1, Па (таблица методички)
 R_CORE_MM = 6.5                   # радиус ядра у сопла для калибровки по профилю, мм
 J_TOLERANCE = 0.25                # J отличается от соседних сечений больше — сечение сомнительное
+NEEDLE_OFFSET_MM = 3.0            # трубка ниже оси струи, мм (оценка команды); 0 — без поправки
 
 MANUAL_SHIFT_MM = {}  # ручные поправки центра, мм: {расстояние: поправка}
 
@@ -211,6 +212,11 @@ def halfMomentum(x, u, xCenter):
     return trapezoid(f[leftPart], x[leftPart]), trapezoid(f[rightPart], x[rightPart])
 
 
+def needleCorrection(uCenter, h):
+    # проход ниже оси на h не видит поток через круг радиуса h вокруг оси
+    return RHO * uCenter * np.pi * h ** 2, RHO * uCenter ** 2 * np.pi * h ** 2
+
+
 def decorate():
     plt.grid(which="major")
     plt.grid(which="minor", linestyle="--", alpha=0.4)
@@ -249,13 +255,14 @@ def main():
 
     print("\nСечения:")
     for (d, files), color in zip(sections.items(), colors):
-        pieces, qList, jList, notes = [], [], [], []
+        pieces, qList, jList, ucList, notes = [], [], [], [], []
         for f in sorted(files):
             x, u, info = calculateVelocity(f, k, metersPerStep)
             xCenter, xMass, how = findCenter(x, u, info)
             xCenter += MANUAL_SHIFT_MM.get(d, 0) / 1000
             qLeft, qRight = halfOutgoes(x, u, xCenter)
             jLeft, jRight = halfMomentum(x, u, xCenter)
+            ucList.append(np.interp(xCenter, x, np.convolve(u, np.ones(3) / 3, mode="same")))
 
             used = []
             if info["left"]:
@@ -282,16 +289,26 @@ def main():
         else:
             q, spread = np.nan, np.nan
         j = np.mean(jList) if jList else np.nan
-        results.append((d, q, spread, len(qList), umax, j))
+        uc = np.mean(ucList)
+        h = NEEDLE_OFFSET_MM / 1000
+        dq, dj = needleCorrection(uc, h)
+        dqLow, _ = needleCorrection(uc, max(h - 0.001, 0))
+        dqHigh, _ = needleCorrection(uc, h + 0.001)
+        results.append((d, q, spread, len(qList), umax, j, q + dq, j + dj, q + dqLow, q + dqHigh))
         curves.append((d, color, pieces, q))
         print("  %2d мм: Q = %.2f г/с (половинок %d, разброс ±%.2f), Umax = %.1f м/с, J = %.0f мН"
               % (d, q * 1000, len(qList), spread * 1000, umax, j * 1000))
+        if NEEDLE_OFFSET_MM > 0:
+            print("         с поправкой на иглу h = %.1f мм (u в середине прохода %.1f м/с): Q = %.2f г/с"
+                  " (при h ± 1 мм %.2f..%.2f), J = %.0f мН"
+                  % (NEEDLE_OFFSET_MM, uc, (q + dq) * 1000, (q + dqLow) * 1000, (q + dqHigh) * 1000,
+                     (j + dj) * 1000))
         for note in notes:
             print("         " + note)
 
     js = [r[5] for r in results]
     flags = []
-    for i, (d, q, s, nq, um, j) in enumerate(results):
+    for i, (d, q, s, nq, um, j, *_) in enumerate(results):
         near = [js[t] for t in (i - 1, i + 1) if 0 <= t < len(js) and not np.isnan(js[t])]
         why = ""
         if near and abs(j / np.median(near) - 1) > J_TOLERANCE:
@@ -324,10 +341,19 @@ def main():
     if len(doubtful):
         plt.errorbar(doubtful[:, 0], doubtful[:, 1], yerr=doubtful[:, 2], fmt="o", mfc="none",
                      color="tab:red", capsize=4, label="Сомнительные сечения (не в прямой)")
+    fitX = np.linspace(0, res[:, 0].max(), 100)
     if len(good) >= 2:
         a, b = np.polyfit(good[:, 0], good[:, 1], 1)
-        fitX = np.linspace(0, res[:, 0].max(), 100)
         plt.plot(fitX, a * fitX + b, "--", label="Q = %.3f·x %+.2f [г/с]" % (a, b))
+    if NEEDLE_OFFSET_MM > 0:
+        qc = np.array([(r[0], r[6] * 1000, (r[9] - r[8]) / 2 * 1000) for r, w in zip(results, flags)
+                       if not w and not np.isnan(r[6])])
+        plt.errorbar(qc[:, 0], qc[:, 1], yerr=qc[:, 2], fmt="^", color="tab:green", capsize=3,
+                     label="С поправкой на иглу h = %.1f мм (усы: h ± 1 мм)" % NEEDLE_OFFSET_MM)
+        if len(qc) >= 2:
+            a2, b2 = np.polyfit(qc[:, 0], qc[:, 1], 1)
+            plt.plot(fitX, a2 * fitX + b2, ":", color="tab:green",
+                     label="Q = %.3f·x %+.2f [г/с], с поправкой" % (a2, b2))
     plt.xlabel("Расстояние от сопла, мм")
     plt.ylabel("Массовый расход, г/с")
     plt.title("Расход струи от расстояния до сопла")
@@ -342,6 +368,10 @@ def main():
         plt.plot(dj[dj[:, 2] == 1, 0], dj[dj[:, 2] == 1, 1], "o", mfc="none", color="tab:red",
                  label="Сомнительные сечения")
     plt.axhline(dj[0, 1], linestyle="--", color="gray", label="J у сопла")
+    if NEEDLE_OFFSET_MM > 0:
+        jc = np.array([(r[0], r[7] * 1000) for r, w in zip(results, flags) if not w])
+        plt.plot(jc[:, 0], jc[:, 1], "^", color="tab:green",
+                 label="С поправкой на иглу h = %.1f мм" % NEEDLE_OFFSET_MM)
     plt.xlabel("Расстояние от сопла, мм")
     plt.ylabel("Поток импульса, мН")
     plt.title("Поток импульса струи от расстояния до сопла")
@@ -355,10 +385,14 @@ def main():
         f.write("k = %.5f Па/отсчёт (%s), 1 шаг = %.3e м\n" % (k, source, metersPerStep))
         f.write("Оценка у сопла rho*V*pi*d^2/4 при V = Umax(0 мм), d = 15 мм: %.2f г/с\n"
                 % (RHO * results[0][4] * np.pi * 0.015 ** 2 / 4 * 1000))
-        f.write("расстояние_мм  Q_г/с  разброс_г/с  половинок  Umax_м/с  J_мН  сомнения\n")
-        for (d, q, s, nq, um, j), why in zip(results, flags):
-            f.write("%12d  %5.2f  %11.2f  %9d  %8.1f  %4.0f  %s\n"
-                    % (d, q * 1000, s * 1000, nq, um, j * 1000, why or "-"))
+        f.write("Поправка на иглу: трубка ниже оси на h = %.1f мм (оценка команды), "
+                "dQ = rho*u*pi*h^2, dJ = rho*u^2*pi*h^2, u — скорость в середине прохода\n" % NEEDLE_OFFSET_MM)
+        f.write("расстояние_мм  Q_г/с  разброс_г/с  половинок  Umax_м/с  J_мН  "
+                "Q_игла_г/с  Q_при_h±1мм  J_игла_мН  сомнения\n")
+        for (d, q, s, nq, um, j, qc, jc, qLow, qHigh), why in zip(results, flags):
+            f.write("%12d  %5.2f  %11.2f  %9d  %8.1f  %4.0f  %10.2f  %5.2f..%5.2f  %9.0f  %s\n"
+                    % (d, q * 1000, s * 1000, nq, um, j * 1000, qc * 1000, qLow * 1000, qHigh * 1000,
+                       jc * 1000, why or "-"))
     print("\nГрафики и results.txt сохранены в", os.path.abspath(plotsPath))
 
 
