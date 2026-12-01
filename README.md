@@ -12,11 +12,13 @@ jet/
 │   └── calibration/   00 Pa.txt, NN Pa.txt, steps.txt («шагов миллиметров» по строке)
 ├── plots/          графики и results.txt от jetProcessing.py
 ├── report/         отчёт и презентация
-├── docs/           разбор скриптов по строчкам
+├── docs/           разбор скриптов по строчкам, команды на малинке
 └── example-data/   пример данных из стартового набора
 ```
 
 ## На паре (Raspberry Pi)
+
+Все команды по порядку пары, с калибровкой и отправкой данных, — в [jet/docs/pi-commands.md](jet/docs/pi-commands.md). Коротко:
 
 ```bash
 raspi-gpio set 9 a0; raspi-gpio set 10 a0; raspi-gpio set 11 a0   # SPI для АЦП, после каждой перезагрузки
