@@ -1,21 +1,11 @@
-########################################
-# jetQuick.py - быстрая проверка только что снятого профиля
-#
-#     python3 jetQuick.py "30 mm.txt"
-#     python3 jetQuick.py "30 mm.txt" нет      без окна с графиком, только текст
-#
-# Говорит: целые ли края, прошли ли за центр, сколько миллиметров струи захвачено.
-# Пользуется функциями из jetProcessing.py, он должен лежать рядом.
-########################################
-
 import sys
 
 import numpy as np
 
 from jetProcessing import loadProfile, edgeStatus
 
-MM_PER_STEP = 0.036    # из методички; точная калибровка - в jetProcessing.py
-K = 0.045              # Па на отсчёт, примерно
+MM_PER_STEP = 0.036  # мм на шаг, примерно
+K = 0.045            # Па на отсчёт, примерно
 
 if len(sys.argv) < 2:
     sys.exit('Как запускать: python3 jetQuick.py "30 mm.txt"')

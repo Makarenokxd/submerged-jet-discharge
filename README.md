@@ -21,18 +21,18 @@ jet/
 Все команды по порядку пары, с калибровкой и отправкой данных, — в [jet/docs/pi-commands.md](jet/docs/pi-commands.md). Коротко:
 
 ```bash
-raspi-gpio set 9 a0; raspi-gpio set 10 a0; raspi-gpio set 11 a0   # SPI для АЦП, после каждой перезагрузки
-python3 jetLive.py                      # АЦП живой? ось струи по высоте, край струи
-python3 jetMover.py                     # вывести трубку за край струи, z, q
-python3 jetMeasure.py "00 Pa" 50 0      # калибровка: 50 точек на месте
-python3 jetMeasure.py "30 mm" 50        # профиль: 50 точек через 1 мм
-python3 jetQuick.py "30 mm.txt"         # годится ли профиль
+raspi-gpio set 9 a0; raspi-gpio set 10 a0; raspi-gpio set 11 a0
+python3 jetLive.py
+python3 jetMover.py
+python3 jetMeasure.py "00 Pa" 50 0
+python3 jetMeasure.py "30 mm" 50
+python3 jetQuick.py "30 mm.txt"
 ```
 
 ## Обработка
 
 ```bash
 cd jet/scripts
-python3 jetProcessing.py                                     # data -> plots
-python3 jetProcessing.py ../example-data /tmp/example-plots  # проверка на примере данных
+python3 jetProcessing.py
+python3 jetProcessing.py ../example-data /tmp/example-plots
 ```
