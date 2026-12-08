@@ -14,9 +14,9 @@
 
 | Путь | Что там |
 | --- | --- |
-| [`jet/report/`](jet/report) | презентация (`jet-presentation.odp` и `.pdf`), черновик речи, 3D-модель установки |
+| [`jet/report/`](jet/report) | отчёт (`jet-report.odt` и `.pdf`), презентация (`jet-presentation.odp` и `.pdf`), черновик речи, 3D-модель установки |
 | [`jet/data/`](jet/data) | профили `NN mm.txt`; `NN mm 2.txt` — вторые проходы, в результат не идут |
-| [`jet/data/calibration/`](jet/data/calibration) | записи калибровки давления |
+| [`jet/data/calibration/`](jet/data/calibration) | записи калибровки давления; `series-1` — первая серия |
 | [`jet/scripts/`](jet/scripts) | измерение и обработка |
 | [`jet/plots/`](jet/plots) | графики и итоговые числа `final-results.txt` |
 | [`jet/docs/`](jet/docs) | команды на малинке и разбор скриптов |
