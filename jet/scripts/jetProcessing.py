@@ -54,11 +54,16 @@ def pressureCalibration(dataPath, plotsPath):
         sys.exit("Нужно хотя бы два файла калибровки давления в calibration/ (например, 00 Pa.txt и 45 Pa.txt)")
 
     k, b = np.polyfit(means, pressures, 1)
+    source = "свои точки"
+    if np.any(np.diff(means) <= 0):      # большее давление дало меньше отсчётов
+        k = 0.0452                       # тогда берём значение из методички
+        b = -k * means[0]
+        source = "методичка: свои точки противоречат друг другу"
 
     plt.figure(figsize=(7, 5))
     fitX = np.linspace(means.min() - 100, means.max() + 100, 100)
     plt.plot(means, pressures, "o", label="Измерения (среднее файла)")
-    plt.plot(fitX, np.polyval([k, b], fitX), label="P = %.4f·N %+.0f [Па]" % (k, b))
+    plt.plot(fitX, np.polyval([k, b], fitX), label="P = %.4f·N %+.0f [Па]\n%s" % (k, b, source))
     plt.xlabel("Отсчёты АЦП")
     plt.ylabel("Давление, Па")
     plt.title("Калибровка датчика давления")
@@ -69,7 +74,7 @@ def pressureCalibration(dataPath, plotsPath):
     print("Калибровка давления:")
     for p, n in zip(pressures, means):
         print("    %6.1f Па  <->  среднее %.1f" % (p, n))
-    print("    k = %.4f Па/отсчёт (то есть %.1f отсчёта на паскаль)" % (k, 1 / k))
+    print("    k = %.4f Па/отсчёт (то есть %.1f отсчёта на паскаль), %s" % (k, 1 / k, source))
     if len(pressures) > 2:
         residual = pressures - np.polyval([k, b], means)
         print("    отклонения точек от прямой, Па:", np.round(residual, 1))
@@ -91,7 +96,7 @@ def distanceCalibration(dataPath, plotsPath):
 
     plt.figure(figsize=(7, 5))
     fitX = np.linspace(0, n.max() * 1.1, 100)
-    plt.plot(np.r_[0, n], np.r_[0, mm], "o", label="Измерения")
+    plt.plot(np.r_[0, n], np.r_[0, mm], "o", label="Измерения" if source == "steps.txt" else "Из методички")
     plt.plot(fitX, a * fitX, label="L = %.4f·N [мм]" % a)
     plt.xlabel("Шаги двигателя")
     plt.ylabel("Перемещение трубки, мм")

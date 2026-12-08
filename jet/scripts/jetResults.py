@@ -5,7 +5,7 @@
 прямую МНК с погрешностями, вклад шума датчика, проверку расхода у сопла.
 
 Запуск: python3 jetResults.py [папка с данными] [папка для графиков]
-По умолчанию данные берутся из jet/scripts, графики пишутся в jet/plots.
+По умолчанию данные берутся из jet/data, графики пишутся в jet/plots.
 """
 import glob
 import os
@@ -102,7 +102,7 @@ def mnk(x, y):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    data = sys.argv[1] if len(sys.argv) > 1 else here
+    data = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "data")
     out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "..", "plots")
     os.makedirs(out, exist_ok=True)
     rng = np.random.default_rng(1)
